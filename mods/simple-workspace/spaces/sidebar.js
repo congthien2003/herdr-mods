@@ -2,13 +2,16 @@ import { openOverlay } from "./bridge.js";
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known, and by hand into foldable
 // groups inside each machine. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. Agent state lives in the agents list, not here. Click to
+// its first terminal is in now, only where unusual: branch, ahead/behind. Click to
 // switch, right-click for its menu, drag to reorder or into another group; drag a
 // group's header to reorder the groups.
 
 import { div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { spaces, machines, panes, run, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { v_flex, h_flex, HoverCard } from "gpui-base";
+import { agents, spaces, machines, panes, props, run, exec, hc, theme, shared, setShared, setAgentOrder, watchFolder, window, layout } from "herdr";
+import { title as agentTitle } from "../agents/title.js";
+import { icon as agentIcon } from "../agents/icon.js";
+import { needsYouBadge, openSession, sessionStatusLabel } from "../agents/session-ui.js";
 import { MOD, load, groupOf, groupsOn, assign, toggle, unfold, reorder, prune } from "./groups.js";
 
 function find(node, id) {
@@ -35,6 +38,7 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
+const SIDEBAR_MODE_KEY = "simple-workspace.spaces.mode";
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
@@ -230,7 +234,7 @@ export default class Sidebar {
   }
 
   // The rows, under a header per machine once one isn't this computer.
-  grouped(t, collapsed) {
+  grouped(t, collapsed, agentsBySpace) {
     const rows = this.ordered();
     const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name)])].sort();
     const loading = m => {
@@ -239,7 +243,7 @@ export default class Sidebar {
         || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
     };
     const loadingRow = m => div().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(8).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
-    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : this.section(rows, null, t, collapsed);
+    if (!remote.length) return loading(null) && !rows.length ? [loadingRow(null)] : this.section(rows, null, t, collapsed, agentsBySpace);
     const machineNames = [null, ...remote];
     return machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
@@ -249,7 +253,8 @@ export default class Sidebar {
       const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 2 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .cursor_pointer().hover(s => s.bg(t.hover))
         .on_click((_e, cx) => {
-          folded ? this.folded.delete(m) : this.folded.add(m);
+          if (folded) this.folded.delete(m);
+          else this.folded.add(m);
           localStorage.setItem("spaces.machines.folded", JSON.stringify([...this.folded]));
           cx.notify();
         })
@@ -264,34 +269,52 @@ export default class Sidebar {
         .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
         .on_click(() => run("space.new", m ? { machine: m } : {}))
         .child(svg("mods/simple-workspace/chrome/plus.svg").size(12)).when(!collapsed, el => el.child("New space there"));
-      return [head, ...(folded ? [] : mine.length ? this.section(mine, m, t, collapsed) : [loading(m) ? loadingRow(m) : empty])];
+      return [head, ...(folded ? [] : mine.length ? this.section(mine, m, t, collapsed, agentsBySpace) : [loading(m) ? loadingRow(m) : empty])];
     });
   }
 
   // A machine's rows: its groups first, each a header and, unless folded, its spaces
   // (a worktree stays under its checkout's row, in that row's group), then the
   // spaces in no group.
-  section(rows, machine, t, collapsed) {
+  section(rows, machine, t, collapsed, agentsBySpace) {
     const state = load();
+    /** @type {any[][]} */
     const blocks = [];
-    for (const r of rows) r.tree && blocks.length ? blocks.at(-1).push(r) : blocks.push([r]);
-    const draw = (r, group) => (collapsed ? this.compact(r, t) : this.row(r, t, group));
+    for (const r of rows) {
+      if (r.tree && blocks.length) blocks.at(-1).push(r);
+      else blocks.push([r]);
+    }
+    /**
+     * @param {any} r
+     * @param {any} group
+     * @param {number} index
+     */
+    const draw = (r, group, index) => {
+      const gap = index > 0 && !r.tree ? 8 : 0;
+      if (collapsed) return [this.compact(r, t).mt(gap)];
+      const members = agentsBySpace.get(r.w.id) ?? [];
+      const agentRows = members.map((agent, index) => this.agentRow(agent, r, t, group)
+        .mt(index === 0 ? 4 : 3));
+      return [this.row(r, t, group).mt(gap), ...agentRows];
+    };
     const inside = (g) => blocks.filter((b) => (groupOf(state, b[0].w)?.id ?? null) === (g?.id ?? null)).flat();
-    for (const g of groupsOn(state, machine)) {
+    /** @type {any[]} */
+    const groups = groupsOn(state, machine);
+    for (const g of groups) {
       if (g.folded && inside(g).some((r) => r.w.id === this.arrived)) {
         unfold(g.id);
         g.folded = false;
       }
     }
     return [
-      ...groupsOn(state, machine).flatMap((g) => {
+      ...groups.flatMap((g, groupIndex) => {
         const members = inside(g);
-        return [this.groupHead(g, members, t, collapsed),
+        return [this.groupHead(g, members, t, collapsed).mt(groupIndex > 0 ? 8 : 0),
           ...(g.folded || !members.length ? [] : [v_flex().flex_none()
             .when(!collapsed, (el) => el.pt(4))
-            .children(members.map((r) => draw(r, g)))])];
+            .children(members.flatMap((r, index) => draw(r, g, index)))])];
       }),
-      ...inside(null).map((r) => draw(r, null)),
+      ...inside(null).flatMap((r, index) => draw(r, null, index + (groups.length ? 1 : 0))),
     ];
   }
 
@@ -453,6 +476,81 @@ export default class Sidebar {
       );
   }
 
+  /**
+   * @param {{ status?: string, space_name?: string }} agent
+   * @param {string} name
+   * @param {string} rootFolder
+   * @param {string} branch
+   * @param {any} t
+   */
+  inboxDetails(agent, name, rootFolder, branch, t) {
+    const details = [
+      ["Status", sessionStatusLabel(agent.status)],
+      ["Space", agent.space_name],
+      ["Root folder", rootFolder],
+      ["Git branch", branch],
+    ];
+    return v_flex().w(284).p(12).gap(7).rounded(8).border(1).border_color(t.border)
+      .bg(t.popover).shadow_md().text_color(t.foreground).whitespace_normal()
+      .child(div().text_size(12).font_semibold().child(name))
+      .children(details.filter(([, value]) => value).map(([label, value]) => h_flex()
+        .gap(8).items_start().text_size(11)
+        .child(div().w(62).flex_none().text_color(t.dim).child(label))
+        .child(div().flex_1().min_w(0).child(value.replace(/([\\/])/g, "$1\u200b")))));
+  }
+
+  /**
+   * @param {{ address: string, pane_name?: string, title?: string, program?: { name?: string, key?: string, icon?: string, tint?: boolean }, app?: string, status?: string, focused?: boolean, space?: string, space_name?: string, pane?: string }} agent
+   * @param {{ tree?: boolean }} space
+   * @param {any} t
+   * @param {any} group
+   * @param {{ inbox?: boolean, compact?: boolean, rootFolder?: string, branch?: string }} [options]
+   */
+  agentRow(agent, { tree }, t, group, { inbox = false, compact = false, rootFolder = "", branch = "" } = {}) {
+    const name = agent.pane_name || agentTitle(agent);
+    const folderName = inbox && (rootFolder.split(/[\\/]+/).filter(Boolean).at(-1) || rootFolder || agent.space_name);
+    const showMeta = inbox && !compact && Boolean(folderName || branch);
+    const icon = agentIcon(agent.program, 14, t.foreground);
+    const color = tone(t, agent.status);
+    const blocked = agent.status === "blocked";
+    const marker = agent.status === "working"
+      ? svg("mods/simple-workspace/chrome/spinner.svg").size(12).flex_none().text_color(color).spin(900)
+      : div().size(8).flex_none().rounded_full().bg(color);
+    const row = h_flex()
+      .id(`space-agent-${agent.address}`)
+      .h(showMeta ? 38 : 26)
+      .flex_none()
+      .ml(inbox ? 0 : 24 + (tree ? 22 : 0) + (group ? 12 : 0))
+      .px(compact ? 0 : 8)
+      .gap(compact ? 2 : 7)
+      .when(compact, el => el.justify_center())
+      .items_center()
+      .rounded(6)
+      .text_size(12)
+      .text_color(agent.focused ? t.foreground : t.muted)
+      .when(agent.focused, el => el.bg(t.selected))
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .cursor_pointer()
+      .when(!inbox, el => el.tooltip(`${name} · ${sessionStatusLabel(agent.status)}`))
+      .on_click(() => openSession(agent))
+      .when(Boolean(icon), el => el.child(icon))
+      .when(!compact && !showMeta, el => el.child(div().flex_1().min_w(0).truncate().child(name)))
+      .when(showMeta, el => el.child(v_flex().flex_1().min_w(0).gap(1)
+        .child(div().truncate().child(name))
+        .child(h_flex().min_w(0).gap(8).items_center().text_size(10).text_color(t.dim)
+          .when(Boolean(folderName), meta => meta.child(h_flex().min_w(0).gap(4).items_center()
+            .child(svg("mods/simple-workspace/chrome/folder.svg").size(10).flex_none())
+            .child(div().min_w(0).truncate().child(folderName))))
+          .when(Boolean(branch), meta => meta.child(h_flex().min_w(0).gap(4).items_center()
+            .child(svg("mods/simple-workspace/chrome/git-branch.svg").size(10).flex_none())
+            .child(div().min_w(0).truncate().child(branch)))))))
+      .child(blocked ? needsYouBadge(t, compact)
+        : h_flex().w(12).flex_none().items_center().justify_center().child(marker));
+    return inbox ? HoverCard.new(`inbox-details-${agent.address}`)
+      .anchor("left_center").open_delay(350).close_delay(150)
+      .trigger(row).content(this.inboxDetails(agent, name, rootFolder, branch, t)) : row;
+  }
+
   compact({ w, i }, t) {
     return h_flex()
       .id(`space-${w.id}`)
@@ -467,12 +565,45 @@ export default class Sidebar {
       .child(div().text_color(tone(t, w.status)).child(glyph(w.status)));
   }
 
+  /**
+   * @param {string} mode
+   * @param {boolean} active
+   * @param {any} t
+   * @param {boolean} [compact]
+   */
+  modeButton(mode, active, t, compact = false) {
+    const label = mode === "inbox" ? "Inbox" : "Show full";
+    const icon = mode === "inbox" ? "inbox" : "folder-tree";
+    return h_flex().id(`spaces-mode-${mode}`).h(24).w(compact ? 20 : 26).flex_none().items_center().justify_center().rounded(5)
+      .when(active, el => el.bg(t.selected).text_color(t.foreground))
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .cursor_pointer().accessibility_label(label).tooltip(label)
+      .on_click((_e, cx) => {
+        localStorage.setItem(SIDEBAR_MODE_KEY, mode);
+        this.pressed = this.dragged = this.over = null;
+        cx.notify();
+      })
+      .child(svg(`mods/simple-workspace/chrome/${icon}.svg`).size(compact ? 13 : 15));
+  }
+
   render() {
     prune();
     const t = theme();
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
+    const { sidebarModes, inlineAgents } = props() ?? {};
+    const inbox = sidebarModes && localStorage.getItem(SIDEBAR_MODE_KEY) === "inbox";
+    const list = inbox || inlineAgents ? agents() : [];
+    const agentsBySpace = new Map();
+    if (inlineAgents) {
+      setAgentOrder(list.map(agent => agent.address));
+      for (const agent of list) {
+        const members = agentsBySpace.get(agent.space) ?? [];
+        members.push(agent);
+        agentsBySpace.set(agent.space, members);
+      }
+    }
     const active = sp.find((s) => s.active)?.id ?? null;
     this.arrived = active !== this.shownSpace ? active : null;
     this.shownSpace = active;
@@ -486,13 +617,27 @@ export default class Sidebar {
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
+    const roots = inbox ? new Map(sp.map(space => [space.id, space.folder])) : null;
+    const branches = inbox && list.length ? new Map(panes().map(pane => [pane.pane, pane.branch])) : null;
+    const compactHeader = sidebarModes && collapsed;
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
-      .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
-        .when(!collapsed, el => el.child("Spaces"))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .child(h_flex().h(31).pl(compactHeader ? 2 : 16).pr(compactHeader ? 2 : 10).items_center().justify_between().text_size(11.5).text_color(t.dim)
+        .when(!sidebarModes && !collapsed, el => el.child("Spaces"))
+        .when(sidebarModes && !collapsed, el => el.child(h_flex().gap(2)
+          .child(this.modeButton("inbox", inbox, t))
+          .child(this.modeButton("full", !inbox, t))))
+        .when(compactHeader, el => el.child(this.modeButton(inbox ? "full" : "inbox", false, t, true)))
+        .child(div().id("space-new").size(compactHeader ? 20 : 26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
           .on_click(() => run("space.new")).child(svg("mods/simple-workspace/chrome/plus.svg").size(14))))
       .child(v_flex().flex_1().min_h(0).px(8).pb(14).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.dragged = null; cx.notify(); })
-        .children(this.grouped(t, collapsed)));
+        .when(inbox && !list.length, el => el.child(div().py(8).text_size(11).text_color(t.dim)
+          .when(collapsed, row => row.id("inbox-empty").text_center().tooltip("No open agent sessions"))
+          .child(collapsed ? "—" : "No open agent sessions")))
+        .children(inbox
+          ? list.map((agent, index) => v_flex().flex_none().mt(index > 0 ? 4 : 0).child(this.agentRow(agent, {}, t, false, {
+            inbox: true, compact: collapsed, rootFolder: roots?.get(agent.space) ?? "", branch: branches?.get(agent.pane) ?? "",
+          })))
+          : this.grouped(t, collapsed, agentsBySpace)));
   }
 }

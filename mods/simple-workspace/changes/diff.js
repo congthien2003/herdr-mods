@@ -1,13 +1,11 @@
 // Diffs: loading one for a file, a stash, a commit or every change, and drawing
-// it unified (one column) or split (before | after) in the main area.
+// it unified (one column) or split (before | after) in the right-side panel.
 //
-// The panel doesn't draw diffs itself. Picking something posts it to
-// shared("git-changes.view") under the space's id, and opens (or selects and
-// renames) one tab per space whose only pane is this mod with props
-// { role: "diff", space }. That tab reads the shared entry, so every later pick
-// reuses it; closing the tab ends it, and the next pick makes a new one.
-// The one/two-column choice is shared("git-changes.layout"), so both the
-// panel's toggle and the tab's own reach every diff.
+// Picking something posts it to shared("git-changes.view") under the space's
+// id, then selects the dedicated `git-diff` child of `panel-body` and shows the
+// right panel. That layout child is a persistent view; its content follows the
+// active space. Closing the diff hides the right panel. The one/two-column
+// choice is shared("git-changes.layout"), so both panel toggles reach every diff.
 //
 // diffRow() and the virtual-list layout come from Herdr's shipped `changes`
 // mod (Apache-2.0). The before/after pairing follows the same rule as
@@ -16,7 +14,7 @@
 // context line. That code isn't used here; git.js has its own splitRows().
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
-import { exec, readTextFile, watchFolder, theme, settings, props, shared, setShared, spaces, panes, run } from "herdr";
+import { exec, readTextFile, watchFolder, theme, settings, props, shared, setShared, spaces, layout, notify, run } from "herdr";
 import * as G from "./git.js";
 import { icon } from "./menu.js";
 
@@ -59,28 +57,37 @@ export const itemName = (item) => item.area === "all" ? "All changes" : item.are
 export const getLayout = () => (shared("git-changes.layout") === "split" ? "split" : "unified");
 export const setLayout = (layout) => setShared("git-changes.layout", layout);
 
-// Show `item` of the repository at { root, on } in this space's diff tab, making the tab if it's gone.
-export function showInTab(spaceId, item, source) {
-  const views = shared("git-changes.view") ?? {};
-  const old = views[spaceId], tab = liveTab(spaceId, old?.tab);
-  // Fast double picks: a tab asked for in the last 1.5 s is still coming.
-  const opening = !tab && old?.opening && Date.now() - old.opening < 1500;
-  // Entries of spaces that are gone are dropped on the way.
-  const live = new Set(spaces().map((sp) => sp.id));
-  const kept = Object.fromEntries(Object.entries(views).filter(([id]) => live.has(id)));
-  setShared("git-changes.view", { ...kept, [spaceId]: { item: JSON.parse(JSON.stringify(item)), source, at: Date.now(), tab, opening: tab ? null : opening ? old.opening : Date.now() } });
-  if (tab) { run("tab.rename", { id: tab, name: itemName(item) }); run("tab.select", { id: tab }); }
-  else if (!opening) run("tab.new", { space: spaceId, name: itemName(item), mod: "simple-workspace", props: { section: "changes", role: "diff", space: spaceId } });
+/** @typedef {{ id?: string, children?: LayoutNode[] }} LayoutNode */
+/** @param {LayoutNode | null | undefined} node @param {string} id @returns {LayoutNode | null} */
+function find(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+  return null;
 }
 
-// The diff tab of a space, if it's still open. The tab writes its own id into its entry.
-function liveTab(spaceId, id) {
-  return id && spaces().find((s) => s.id === spaceId)?.tabs.some((t) => t.id === id) ? id : null;
+// Show `item` from { root, on } in the dedicated right-side diff block.
+/** @param {string} spaceId @param {any} item @param {{ root: string, on?: string | null }} source */
+export function showInPanel(spaceId, item, source) {
+  const body = find(/** @type {LayoutNode} */ (layout()), "panel-body");
+  if (!body?.children?.some((child) => child.id === "git-diff")) {
+    notify({ title: "Git diff panel is not configured", body: "Add the `git-diff` child to the right-side `panel-body` stack (see the Simple Workspace setup guide).", level: "error" });
+    return;
+  }
+  const views = shared("git-changes.view") ?? {};
+  const live = new Set(spaces().map((sp) => sp.id));
+  const kept = Object.fromEntries(Object.entries(views).filter(([id]) => live.has(id)));
+  setShared("git-changes.view", { ...kept, [spaceId]: { item: JSON.parse(JSON.stringify(item)), source, at: Date.now() } });
+  run("layout.select", { stack: "panel-body", child: "git-diff" });
+  run("layout.show", { id: "panel" });
 }
 
 export class DiffView {
   init(cx) {
-    this.space = props().space;
+    this.fixedSpace = props()?.space;
+    this.space = this.fixedSpace ?? spaces().find((sp) => sp.active)?.id;
     this.listId = `gc-diff-${Math.random().toString(36).slice(2)}`;
     this.rows = []; this.pairs = null; this.width = 300; this.offset = 0;
     this.sync(cx);
@@ -90,26 +97,18 @@ export class DiffView {
 
   entry() { return (shared("git-changes.view") ?? {})[this.space]; }
 
-  // Record this tab's id the first time it's seen, so the panel reuses it:
-  // the tab in this space holding a git-changes pane, the shown one first.
-  claim() {
-    const e = this.entry();
-    if (!e || e.tab) return;
-    const space = spaces().find((s) => s.id === this.space);
-    if (!space) return;
-    const tabs = new Map(space.tabs.map((t) => [t.id, t]));
-    const mine = panes().filter((p) => p.mod === "simple-workspace" && tabs.has(p.tab));
-    const tab = (mine.find((p) => tabs.get(p.tab).active) ?? mine[0])?.tab;
-    if (tab) setShared("git-changes.view", { ...(shared("git-changes.view") ?? {}), [this.space]: { ...e, tab, opening: null } });
-  }
-
   sync(cx) {
-    const e = this.entry();
-    const id = e ? `${e.at}` : null;
+    const active = this.fixedSpace ?? spaces().find((sp) => sp.active)?.id;
+    if (active !== this.space) this.space = active;
+    const views = shared("git-changes.view") ?? {};
+    const live = new Set(spaces().map((sp) => sp.id));
+    const kept = Object.fromEntries(Object.entries(views).filter(([id]) => live.has(id)));
+    if (Object.keys(kept).length !== Object.keys(views).length) setShared("git-changes.view", kept);
+    const e = kept[this.space];
+    const id = e ? `${this.space}:${e.at}` : null;
     if (id === this.seen) return;
     this.seen = id;
     if (!e) { this.item = null; this.rows = []; this.pairs = null; return; }
-    if (!e.tab) cx.spawn(async () => this.claim());
     this.item = e.item; this.root = e.source.root; this.on = e.source.on ?? null;
     this.rows = []; this.pairs = null; this.offset = 0; this.error = null;
     if (this.root !== this.watched && !this.on) this.watch(this.root, cx);
@@ -173,7 +172,7 @@ export class DiffView {
         .child(this.toggle(t, layout))
         .child(h_flex().id("gc-diff-close").size(24).items_center().justify_center().rounded(5).cursor_pointer().text_color(t.muted).tooltip("Close")
           .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => { const tab = this.entry()?.tab; if (tab) run("tab.close", { id: tab }); })
+          .on_click(() => run("layout.hide", { id: "panel" }))
           .child(svg(icon("x")).size(13))))
       .child(h_flex().h(22).px(12).gap(8).items_center().text_size(11).text_color(t.dim)
         .child(div().flex_1().min_w(0).truncate().child(`${what} · ${this.root}`))
@@ -238,14 +237,13 @@ export class DiffView {
   }
 }
 
-// What this space's diff tab shows, if it's open (or opening) on this repository.
+// What this space's right-side diff panel shows on this repository.
 export function shownIn(spaceId, root) {
   const e = (shared("git-changes.view") ?? {})[spaceId];
-  if (!e || e.source.root !== root) return null;
-  return liveTab(spaceId, e.tab) || (e.opening && Date.now() - e.opening < 1500) ? e.item : null;
+  return e?.source.root === root ? e.item : null;
 }
 
-// The repository a space's diff tab shows: a mod pane has no folder of its own.
+// The repository a space's diff panel shows: the layout block has no folder of its own.
 export function shownSource(spaceId) {
   return (shared("git-changes.view") ?? {})[spaceId]?.source ?? null;
 }

@@ -1,7 +1,7 @@
 // Changes, as a working git panel after Zed's: stage with checkboxes, commit,
 // stash, push and pull, the diff of what's picked, and the history.
 // One mod, three roles (props.role): the panel, its menus (popups over the
-// window), and the diff, shown in a tab of the main area.
+// window), and the diff, shown in the right-side panel.
 import { View } from "gpui-kit";
 import { props } from "herdr";
 import { Panel } from "./panel.js";

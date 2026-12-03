@@ -4,8 +4,8 @@ import { openOverlay } from "./bridge.js";
 // Stage All; the files grouped Conflicts, Tracked, Untracked, as a folder tree
 // or a flat list, each with a staging checkbox, then the stashes; and at the
 // bottom the branch with its remote button, the commit message, the Commit
-// button and the last commit. Whatever you pick opens in the main area, in
-// one diff tab per space (diff.js).
+// button and the last commit. Whatever you pick opens in the right-side diff
+// panel, with a selection remembered per space (diff.js).
 // Menus are popups of this same mod (menu.js); what's picked comes back
 // through the shared "git-changes.pick" and runs here.
 //
@@ -15,10 +15,10 @@ import { openOverlay } from "./bridge.js";
 // both panels refresh after either acts.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextareaState, Textarea } from "gpui-base";
-import { spaces, panes, focused, exec, watchFolder, theme, settings, notify, shared, setShared, run, props } from "herdr";
+import { spaces, panes, focused, exec, watchFolder, theme, settings, notify, shared, setShared, props } from "herdr";
 import * as G from "./git.js";
 import { icon, menuHeight } from "./menu.js";
-import { showInTab, shownIn, shownSource, getLayout, setLayout } from "./diff.js";
+import { showInPanel, shownIn, shownSource, getLayout, setLayout } from "./diff.js";
 import { History } from "./history.js";
 
 // The focused terminal's folder, or `props.folder` when opened as a pane on one repository.
@@ -38,7 +38,6 @@ function location() {
 const key = () => JSON.stringify(location());
 const itemKey = (it) => (it ? `${it.area}:${it.ref ?? it.hash ?? it.path ?? ""}` : "");
 const ROW = 26;
-const plain = (it) => JSON.parse(JSON.stringify(it));
 
 export class Panel {
   init(cx) {
@@ -136,12 +135,12 @@ export class Panel {
   shown() { return this.root ? shownIn(spaces().find((sp) => sp.active)?.id, this.root) : null; }
   isShown(item) { return itemKey(this.shown()) === itemKey(item); }
 
-  // Show it in the main area: one diff tab per space, reused and renamed.
+  // Show it in the right-side panel, using this space's shared selection.
   pick(item, cx) {
     const space = spaces().find((sp) => sp.active);
     if (!space || !this.root) return;
     this.note = null;
-    showInTab(space.id, item, { root: this.root, on: this.on ?? null });
+    showInPanel(space.id, item, { root: this.root, on: this.on ?? null });
     cx.notify();
   }
 
@@ -561,7 +560,7 @@ export class Panel {
         .child(this.iconButton("refresh-h", "refresh", "Refresh", (cx) => this.refresh(cx), t, { disabled: busy }));
     }
     return h_flex().h(32).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border)
-      .child(this.iconButton("view-diff", "diff", "Show every change in the main area", (cx) => this.pick({ area: "all" }, cx), t, { label: "View Diff", disabled: !any }))
+      .child(this.iconButton("view-diff", "diff", "Show every change in the right panel", (cx) => this.pick({ area: "all" }, cx), t, { label: "View Diff", disabled: !any }))
       .when(any, (e) => e.child(div().pl(4).text_size(11).text_color(t.ansi2).child(`+${add}`)).child(div().text_size(11).text_color(t.ansi1).child(`−${del}`)))
       .child(div().flex_1())
       .child(this.pills("list", [["tree", "list-tree", "Folder tree"], ["flat", "list", "Flat list"]], this.listMode, (m, cx) => this.setListMode(m, cx), t))

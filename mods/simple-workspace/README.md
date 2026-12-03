@@ -10,7 +10,7 @@ block.
 ### Changes
 
 - Stage and unstage files, write commits, amend and add signoffs.
-- Browse commit history and stashes, and open diffs in reusable main-area tabs.
+- Browse commit history and stashes, and show selected diffs in the right-side panel.
 - Switch branches, fetch, pull, push and publish branches.
 - Access discard, revert and stash actions through menus; dangerous menu
   actions require a second click to confirm.
@@ -24,6 +24,11 @@ block.
 - Keep local and remote machine groups separate: a group holds spaces from
   its own machine only.
 - Add 4 logical pixels before expanded group members.
+- Switch between **Inbox** and **Show full** from the sidebar icons.
+- Inbox lists every agent session regardless of status, with its agent name,
+  status, root folder and Git branch. Hover for the full details.
+- `inlineAgents: true` optionally shows agent rows under their spaces in Show
+  full mode.
 
 ### Agents
 
@@ -86,11 +91,27 @@ layout files:
 { "mod": "simple-workspace", "props": { "section": "changes" } }
 ```
 
-**Spaces** — spaces sidebar:
+**Git diff** — add a dedicated child with ID `git-diff` to the right-side
+`panel-body` stack. Set its content to:
 
 ```json
-{ "mod": "simple-workspace", "props": { "section": "spaces" } }
+{ "mod": "simple-workspace", "props": { "section": "changes", "role": "diff" } }
 ```
+
+Selecting a file, stash or commit in Changes selects this child and shows the
+right panel. Closing the diff hides the panel. The diff selection is remembered
+per space. This block must exist in the layout; it is separate from the built-in
+`changes` child and is not added automatically by the mod.
+
+**Spaces** — spaces sidebar with Inbox/Show full mode controls:
+
+```json
+{ "mod": "simple-workspace", "props": { "section": "spaces", "sidebarModes": true } }
+```
+
+Add `"inlineAgents": true` to the props if agent rows should also appear under
+spaces while **Show full** is selected. Without `sidebarModes`, the sidebar
+continues to show the full spaces list without mode buttons.
 
 **Agents** — agent overview:
 
@@ -138,7 +159,8 @@ automated here.
 
 To roll back, restore your own saved layout and previous mod package. A layout
 that references the original mods also requires those mods to remain installed.
-Close and reopen diff tabs if they still reference the replaced package.
+Diff tabs opened by older versions remain open in the main area; close those tabs
+manually after updating. The right-side diff block is used for new selections.
 
 ## Commands and access
 
