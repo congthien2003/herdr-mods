@@ -58,6 +58,7 @@ Claude and Codex.
 | Dependency | Used for |
 | --- | --- |
 | Herdr with the mod APIs used by this package | Rendering, layout blocks, overlays, shared state and command execution. |
+| Herdr PowerTools `file-explorer` and `file-editor` mods (optional) | Browse files and edit them in a native editor pane from the Files block. These mods are not included in this repository. |
 | Git available on the repository's machine | Changes actions and repository status in Spaces. |
 | Herdr's `hc` command support | Existing workspace and machine actions. |
 | `quota-axi` available on the selected machine | Quota reports for local or remote spaces. Provider access must be configured for that CLI. |
@@ -84,6 +85,21 @@ macOS or Linux implementation.
 The manifest uses `"place": "none"`, so copying the package alone does not add
 its sections to the layout. These examples are **content values**, not complete
 layout files:
+
+**Files — edit in the workspace** (optional): install the Herdr PowerTools
+`file-explorer` and `file-editor` mods, then change the existing `files` block's
+content to:
+
+```json
+{ "mod": "file-explorer" }
+```
+
+Selecting a file opens it in the native File Editor pane beside the focused
+terminal; a single click uses a temporary file tab, while double-clicking keeps
+it open. The editor uses Herdr's native `Editor`/`EditorState`, so no external
+editor library is needed. Merge the key sections supplied by those mods into
+your personal `keys.json` for save and editor shortcuts. This repository does
+not include those PowerTools mods or a complete layout file.
 
 **Changes** — repository panel:
 
